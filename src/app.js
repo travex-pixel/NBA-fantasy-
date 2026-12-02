@@ -419,6 +419,13 @@ function oppTeam(c) { return (state.oppTeamIds || []).map(i => c.byId[i]).filter
 function pct(x) { return (100 * x).toFixed(0) + '%'; }
 function fmtTot(key, v) { return key === 'fgp' || key === 'ftp' ? (100 * v).toFixed(1) + '%' : v.toFixed(0); }
 
+let simMemo = { key: null, value: null };
+function simCached(mine, opp, range) {
+  const sig = t => t.map(p => `${p.id}:${p.pts}:${p.reb}:${p.fga}:${p.injury?.status || ''}`).join(',');
+  const key = [range.start, range.end, range.fromDate, sig(mine), sig(opp), scheduleData?.fetchedAt, gamelogData?.fetchedAt].join('|');
+  if (simMemo.key !== key) simMemo = { key, value: E.simulateMatchup(mine, opp, scheduleData, { ...range, gamelogs: gamelogData?.players || {}, sims: 2000 }) };
+  return simMemo.value;
+}
 function weekView(c) {
   const today = todayET();
   const cur = E.weekOf(today);
@@ -429,7 +436,8 @@ function weekView(c) {
   const proj = haveSched ? E.projectWeek(mine, scheduleData, { ...w, fromDate }) : null;
   const projFull = haveSched ? E.projectWeek(mine, scheduleData, w) : null;
   const oproj = haveSched && opp.length ? E.projectWeek(opp, scheduleData, { ...w, fromDate }) : null;
-  const cmp = proj && oproj ? E.compareWeek(proj, oproj) : null;
+  const sim = proj && oproj ? simCached(mine, opp, { ...w, fromDate }) : null;
+  const cmp = sim ? sim.cats : null;
   const weights = cmp ? E.needWeights(cmp) : null;
   const tonight = haveSched ? E.playingOn(mine, scheduleData, today) : [];
   const faRes = resolveList(faText, c.avail);
@@ -457,8 +465,8 @@ function weekView(c) {
     <table class="race"><thead><tr><th>Cat</th><th>Me</th><th>Opp</th><th>Win</th></tr></thead><tbody>
     ${cmp.map(r => `<tr class="st-${r.state}"><td>${r.label}</td><td>${fmtTot(r.key, r.mine)}</td><td>${fmtTot(r.key, r.theirs)}</td><td>${pct(r.pWin)} <span class="small muted">${r.state}</span></td></tr>`).join('')}
     </tbody></table>
-    <div class="small">Expected categories: <b>${cmp.reduce((s, r) => s + r.pWin, 0).toFixed(1)}</b> of 9. Chase: ${cmp.filter(r => r.state === 'swing' || r.state === 'behind').map(r => r.label).join(', ') || 'nothing, hold'}. Locked: ${cmp.filter(r => r.state === 'locked').map(r => r.label).join(', ') || 'none'}.</div>
-    <div class="small muted">Model: per-game rates (preseason blended with live and last-10 form) × scheduled games, OUT players excluded; win % from a normal approximation. Estimates, not guarantees.</div>
+    <div class="small">Expected categories: <b>${sim.expCats.toFixed(1)}</b> of 9 · win the week <b>${pct(sim.pWin)}</b>${sim.pTie >= 0.005 ? ` · tie ${pct(sim.pTie)}` : ''}. Chase: ${cmp.filter(r => r.state === 'swing' || r.state === 'behind').map(r => r.label).join(', ') || 'nothing, hold'}. Locked: ${cmp.filter(r => r.state === 'locked').map(r => r.label).join(', ') || 'none'}.</div>
+    <div class="small muted">Model: ${sim.sims} simulated weeks. Each starter draws his own real recent box scores, rescaled to his projected rate (preseason blended with live and last-10 form). Injuries, rest days and projection error are drawn each run; settings are fitted to weeks already played this season. Estimates, not guarantees.</div>
   </section>` : ''}
   <section class="card"><div class="label">TONIGHT (${today})</div>
     ${haveSched ? `<div class="small">Playing: ${tonight.filter(t => t.plays && !t.out).map(t => esc(t.player.name) + (t.gtd ? ' (GTD)' : '')).join(', ') || 'nobody'}</div>

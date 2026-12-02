@@ -55,6 +55,22 @@ If the player pool is wrong for a name, use *Players → Log a pick ... not in t
 
 Yahoo weeks: week 1 = 20-25 Oct 2026, then Monday-Sunday. Scoring starts week 2.
 
+## Win probabilities: simulation, backtest and calibration
+
+The Week tab no longer uses a normal approximation. `simulateMatchup` in `src/engine.js` plays the week 2,000 times:
+
+- every scheduled game, each starter draws one of his own real recent box-score lines (so points, shots and percentages move together as they really do), rescaled to his projected rate;
+- each run also draws rest days, new injuries and "the projection itself is wrong" error; questionable players play about half of their next game;
+- the ten-starter daily cap and slot eligibility apply in every run;
+- it reports per-category win chance, **expected categories won** (what the standings count) and the chance to win the week.
+
+Two scripts keep it honest, both using full-season game logs (`node scripts/fetch-espn.mjs --keep 60 --min-minutes 8 --gamelogs-out data/gamelogs-full.json`):
+
+- `node scripts/backtest.mjs` asks which blend of preseason estimate, season average and recent form best predicts a player's next three games. Result on 2 Dec 2026 (2,274 samples, 174 players): the existing blend (K=25, last 10 with k=10) scores 0.673 against a best-possible 0.672, season average alone 0.721, last-10 alone 0.725, preseason alone 0.754, last-5 alone 0.771. So the blend stays; chasing a five-game hot streak is the worst predictor tested.
+- `node scripts/calibrate.mjs` replays 7-day windows already played: projections use only games before the window, random 10-man teams are matched up, and the stated chances are compared with what happened. On 10,800 category results the old method said 97% and it happened 89% of the time, and its "90% to win the week" came in 77%. The simulation's 85% came in 85%, 65% came in 65%, 95% came in 93% (calibration gap 1.6 points against 8.4). Its settings (`SIM_DEFAULTS`: rest 4% a game, new injury 12% a week, projection error 0.28) were fitted on those same windows, so expect it to be a little less tidy on new weeks.
+
+Still estimates: random teams are not real fantasy rosters, the sample is six weeks, and week-wins at the extremes (15% said, 23% happened) remain slightly overconfident.
+
 ## Live NBA stats and injuries
 
 `scripts/fetch-espn.mjs` pulls 2026-27 per-game stats for every player (ESPN `site.web.api.espn.com` byathlete API),

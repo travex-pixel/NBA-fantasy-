@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core'; import { resolve } from 'node:path'; import { readFileSync } from 'node:fs';
-const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] });
+const b = await chromium.launch({ executablePath: (existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : '/opt/pw-browsers/chromium'), args: ['--no-sandbox'] });
 const page = await b.newPage({ viewport: { width: 390, height: 844 } });
 await page.addInitScript(() => { window.__shots=[{screen:'draft_results',round:1,pick:2,partial:false,players:[{name:'Nikola Jokic',status:'drafted',pick:1}]}]; const sample=async()=>({text:''}); sample.json=async(i,o)=>{window.__got=o.images[0].size;return window.__shots.shift();}; sample.limits=async()=>({maxPromptBytes:1,images:{maxCount:1,maxInputBytes:1,mediaTypes:['image/png']}}); window.claude={use:async n=>n==='sample'?sample:null}; });
 await page.goto('file://' + resolve('/home/user/NBA-fantasy-/dist/index.html'));

@@ -671,6 +671,147 @@ function applyRecentForm(players, gamelogs, { n = 10, k = 10, use = true } = {})
   return { players: out, matched };
 }
 
+// ---------- Monte Carlo matchup simulation ----------
+/** Small seeded RNG so a simulation gives the same answer every time for the same inputs. */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const SIM_KEYS = ['pts', 'reb', 'ast', 'stl', 'blk', 'tpm', 'tov', 'fgm', 'fga', 'ftm', 'fta'];
+const SIM_ROW = { pts: 2, reb: 3, ast: 4, stl: 5, blk: 6, tpm: 7, fgm: 8, fga: 9, ftm: 10, fta: 11, tov: 12 };
+/** Defaults fitted by scripts/calibrate.mjs against weeks already played this season. */
+const SIM_DEFAULTS = { sims: 3000, seed: 7, pRest: 0.04, pInj: 0.12, rateSd: 0.28, pGtdSoon: 0.5, pGtdLater: 0.8, pReturn: 0.6 };
+
+function simPrep(players, schedule, days, gamelogs, slots, today) {
+  const idx = new Map(); for (const [name, rows] of Object.entries(gamelogs || {})) idx.set(normaliseName(name), rows);
+  const rank = p => (typeof p.value === 'number' ? p.value : 0);
+  const list = [...players].sort((a, b) => rank(b) - rank(a)).map(p => {
+    const proj = { pts: p.pts || 0, reb: p.reb || 0, ast: p.ast || 0, stl: p.stl || 0, blk: p.blk || 0, tpm: p.tpm || 0, tov: p.tov || 0, fga: p.fga || 0, fta: p.fta || 0, fgm: (p.fgp || 0) * (p.fga || 0), ftm: (p.ftp || 0) * (p.fta || 0) };
+    const pool = (idx.get(normaliseName(p.name)) || []).filter(r => r && r[1] > 0);
+    let scale = null;
+    if (pool.length >= 4) {
+      scale = {};
+      for (const k of SIM_KEYS) { const m = pool.reduce((s, r) => s + (r[SIM_ROW[k]] || 0), 0) / pool.length; scale[k] = m > 0 ? Math.min(3, Math.max(0.33, proj[k] / m)) : null; }
+    }
+    const st = String(p.injury?.status || '').toLowerCase();
+    const gtd = /day|questionable|game time|probable/.test(st);
+    const outish = /out|doubt/.test(st) && !/day/.test(st);
+    const rd = p.injury?.returnDate || null;
+    // per-day status probability of being active (before random rest and new injuries)
+    const dayIdx = [], statusP = [];
+    days.forEach((d, i) => {
+      if (!gamesFor(schedule, p.team, d, d).length) return;
+      let sp = 1;
+      if (outish) sp = !rd || rd > d ? 0 : null; // null => filled with pReturn
+      else if (gtd) sp = d <= addDays(today, 1) ? -1 : -2; // -1 soon, -2 later
+      dayIdx.push(i); statusP.push(sp);
+    });
+    return { p, proj, pool, scale, dayIdx, statusP };
+  });
+  // which listed players have a game on each day
+  const byDay = days.map((_, i) => list.map((x, j) => (x.dayIdx.includes(i) ? j : -1)).filter(j => j >= 0));
+  return { list, byDay, slots, cache: days.map(() => new Map()) };
+}
+function simStarters(team, day, mask) {
+  const c = team.cache[day]; let s = c.get(mask);
+  if (s) return s;
+  s = []; const chosen = [];
+  for (const j of team.byDay[day]) {
+    if (!(mask & (1 << j))) continue;
+    const p = team.list[j].p;
+    if (!p.positions?.length) { if (s.length < team.slots.length) { s.push(j); chosen.push({ positions: ['Util'] }); } continue; }
+    chosen.push(p);
+    if (chosen.length <= team.slots.length && assignRoster(chosen, team.slots).overflow.length === 0) s.push(j); else chosen.pop();
+  }
+  c.set(mask, s); return s;
+}
+function simPoisson(rnd, lam) {
+  if (lam <= 0) return 0;
+  if (lam > 30) return Math.max(0, Math.round(lam + Math.sqrt(lam) * simNormal(rnd)));
+  const L = Math.exp(-lam); let k = 0, p = 1; do { k++; p *= rnd(); } while (p > L); return k - 1;
+}
+function simNormal(rnd) { let u = 0; while (u === 0) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()); }
+function simTeamWeek(team, nDays, rnd, o, acc) {
+  for (const k of SIM_KEYS) acc[k] = 0;
+  const n = team.list.length; const mult = new Array(n), injAt = new Array(n);
+  for (let j = 0; j < n; j++) {
+    mult[j] = Math.exp(o.rateSd * simNormal(rnd) - 0.5 * o.rateSd * o.rateSd);
+    const g = team.list[j].dayIdx.length; injAt[j] = rnd() < o.pInj && g ? team.list[j].dayIdx[Math.floor(rnd() * g)] : 99;
+  }
+  let games = 0;
+  for (let d = 0; d < nDays; d++) {
+    let mask = 0;
+    for (const j of team.byDay[d]) {
+      const x = team.list[j]; if (d >= injAt[j]) continue;
+      let sp = x.statusP[x.dayIdx.indexOf(d)];
+      sp = sp === null ? o.pReturn : sp === -1 ? o.pGtdSoon : sp === -2 ? o.pGtdLater : sp;
+      if (sp <= 0 || rnd() >= sp * (1 - o.pRest)) continue;
+      mask |= 1 << j;
+    }
+    for (const j of simStarters(team, d, mask)) {
+      const x = team.list[j], m = mult[j]; games++;
+      if (x.scale) {
+        const row = x.pool[Math.floor(rnd() * x.pool.length)];
+        for (const k of SIM_KEYS) acc[k] += x.scale[k] == null ? simPoisson(rnd, x.proj[k] * m) : (row[SIM_ROW[k]] || 0) * x.scale[k] * m;
+      } else {
+        const f = Math.max(0.1, 1 + 0.4 * simNormal(rnd)) * m;
+        for (const k of ['reb', 'ast', 'stl', 'blk', 'tpm', 'tov']) acc[k] += simPoisson(rnd, x.proj[k] * f);
+        const fga = simPoisson(rnd, x.proj.fga * f), fta = simPoisson(rnd, x.proj.fta * f);
+        const fgp = x.proj.fga ? x.proj.fgm / x.proj.fga : 0, ftp = x.proj.fta ? x.proj.ftm / x.proj.fta : 0;
+        let fgm = 0; for (let i = 0; i < fga; i++) if (rnd() < fgp) fgm++;
+        let ftm = 0; for (let i = 0; i < fta; i++) if (rnd() < ftp) ftm++;
+        acc.fga += fga; acc.fgm += fgm; acc.fta += fta; acc.ftm += ftm;
+        acc.pts += x.proj.fga > 0 ? x.proj.pts * (0.6 * (fgm / (x.proj.fgm || 1)) + 0.4 * f) : x.proj.pts * f;
+      }
+    }
+  }
+  return games;
+}
+
+/**
+ * Simulate a head-to-head week many times. For every scheduled game each starter draws one of his own real
+ * recent box-score lines (so points, shots and percentages move together the way they really do), rescaled
+ * to his projected rate. Injuries, rest days and "how good is the projection" uncertainty are drawn per run.
+ * mine / theirs: valued player arrays (rates, positions, team, injury). actualMine / actualTheirs: optional
+ * week-to-date totals { fgm, fga, ftm, fta, tpm, pts, reb, ast, stl, blk, tov } from the Yahoo matchup screen.
+ * Returns per-category win / tie chances, expected categories (what the standings count) and P(win the week).
+ */
+function simulateMatchup(mine, theirs, schedule, opts = {}) {
+  const o = { ...SIM_DEFAULTS, ...opts };
+  const { start, end, fromDate = null, gamelogs = {}, actualMine = null, actualTheirs = null, slots = LEAGUE.slots.slice(0, 10) } = o;
+  const days = []; const first = fromDate && fromDate > start ? fromDate : start;
+  for (let d = first; d <= end; d = addDays(d, 1)) days.push(d);
+  const A = simPrep(mine, schedule, days, gamelogs, slots, first), B = simPrep(theirs, schedule, days, gamelogs, slots, first);
+  const rnd = mulberry32(o.seed);
+  const a = {}, b = {}; const win = {}, tie = {}, sumA = {}, sumB = {};
+  for (const c of CATS) { win[c.key] = 0; tie[c.key] = 0; sumA[c.key] = 0; sumB[c.key] = 0; }
+  const dist = new Array(10).fill(0); let mWin = 0, mTie = 0, gA = 0, gB = 0, exp = 0;
+  const total = (acc, act) => {
+    const t = {}; for (const k of SIM_KEYS) t[k] = acc[k] + (act?.[k] || 0);
+    for (const k of ['pts', 'reb', 'ast', 'stl', 'blk', 'tpm', 'tov']) t[k] = Math.round(t[k]);
+    t.fgp = t.fga > 0 ? Math.round(1000 * t.fgm / t.fga) / 1000 : 0; t.ftp = t.fta > 0 ? Math.round(1000 * t.ftm / t.fta) / 1000 : 0;
+    return t;
+  };
+  for (let s = 0; s < o.sims; s++) {
+    gA += simTeamWeek(A, days.length, rnd, o, a); gB += simTeamWeek(B, days.length, rnd, o, b);
+    const ta = total(a, actualMine), tb = total(b, actualTheirs);
+    let w = 0, l = 0;
+    for (const c of CATS) {
+      const x = ta[c.key], y = tb[c.key]; sumA[c.key] += x; sumB[c.key] += y;
+      if (x === y) tie[c.key]++; else if ((x > y) === c.higherIsBetter) { win[c.key]++; w++; } else l++;
+    }
+    dist[w]++; exp += w + (9 - w - l) / 2;
+    if (w > l) mWin++; else if (w === l) mTie++;
+  }
+  const N = o.sims || 1;
+  const cats = CATS.map(c => {
+    const pWin = win[c.key] / N, pTie = tie[c.key] / N; const p = pWin + pTie / 2;
+    const state = p >= 0.8 ? 'locked' : p >= 0.65 ? 'lean' : p > 0.35 ? 'swing' : p > 0.2 ? 'behind' : 'lost';
+    return { key: c.key, label: c.label, mine: sumA[c.key] / N, theirs: sumB[c.key] / N, pWin: p, pTie, state };
+  });
+  return { cats, expCats: exp / N, pWin: mWin / N, pTie: mTie / N, pLose: 1 - (mWin + mTie) / N, dist: dist.map(x => x / N), gamesMine: gA / N, gamesTheirs: gB / N, sims: N, days: days.length };
+}
+
 // Player pool for the 2026-27 season — Worldwide League draft assistant.
 //
 // HOW TO READ THIS FILE (honesty notes):
@@ -918,7 +1059,7 @@ const SOURCES = [
   { title: 'Yahoo Fantasy Sports API', url: 'https://sports.yahoo.com/developer/', status: 'OAuth 2.0 with registered app (client id/secret + redirect URI) and signed API agreement required; no credentials exist in this environment, so NO live integration is implemented' },
 ];
 
-const E = { CATS, LEAGUE, SLOT_ELIGIBILITY, ROSTER_SIZE, teamOnClock, roundOf, pickInRound, picksForSlot, nextPickForSlot, followingPickForSlot, normaliseName, resolveName, parseNameList, COUNTING, mean, sd, computeValues, canFillSlot, assignRoster, openSlots, teamProfile, recommend, createState, currentOverall, isMyTurn, draftedIds, myRoster, rosterForSlot, availablePlayers, draftPlayer, undoLastPick, applyLiveStats, ESPN_TEAM_MAP, normTeam, etDateOf, SEASON, addDays, weekRange, weekOf, gamesFor, playoffGames, injuryOut, projectWeek, addActuals, normCdf, compareWeek, needWeights, streamCandidates, playingOn, recentAverages, applyRecentForm };
+const E = { CATS, LEAGUE, SLOT_ELIGIBILITY, ROSTER_SIZE, teamOnClock, roundOf, pickInRound, picksForSlot, nextPickForSlot, followingPickForSlot, normaliseName, resolveName, parseNameList, COUNTING, mean, sd, computeValues, canFillSlot, assignRoster, openSlots, teamProfile, recommend, createState, currentOverall, isMyTurn, draftedIds, myRoster, rosterForSlot, availablePlayers, draftPlayer, undoLastPick, applyLiveStats, ESPN_TEAM_MAP, normTeam, etDateOf, SEASON, addDays, weekRange, weekOf, gamesFor, playoffGames, injuryOut, projectWeek, addActuals, normCdf, compareWeek, needWeights, streamCandidates, playingOn, recentAverages, applyRecentForm, mulberry32, SIM_KEYS, SIM_ROW, SIM_DEFAULTS, simPrep, simStarters, simPoisson, simNormal, simTeamWeek, simulateMatchup };
 // UI layer — vanilla JS, mobile-first. All logic lives in engine.js.
 
 
@@ -1339,6 +1480,13 @@ function oppTeam(c) { return (state.oppTeamIds || []).map(i => c.byId[i]).filter
 function pct(x) { return (100 * x).toFixed(0) + '%'; }
 function fmtTot(key, v) { return key === 'fgp' || key === 'ftp' ? (100 * v).toFixed(1) + '%' : v.toFixed(0); }
 
+let simMemo = { key: null, value: null };
+function simCached(mine, opp, range) {
+  const sig = t => t.map(p => `${p.id}:${p.pts}:${p.reb}:${p.fga}:${p.injury?.status || ''}`).join(',');
+  const key = [range.start, range.end, range.fromDate, sig(mine), sig(opp), scheduleData?.fetchedAt, gamelogData?.fetchedAt].join('|');
+  if (simMemo.key !== key) simMemo = { key, value: E.simulateMatchup(mine, opp, scheduleData, { ...range, gamelogs: gamelogData?.players || {}, sims: 2000 }) };
+  return simMemo.value;
+}
 function weekView(c) {
   const today = todayET();
   const cur = E.weekOf(today);
@@ -1349,7 +1497,8 @@ function weekView(c) {
   const proj = haveSched ? E.projectWeek(mine, scheduleData, { ...w, fromDate }) : null;
   const projFull = haveSched ? E.projectWeek(mine, scheduleData, w) : null;
   const oproj = haveSched && opp.length ? E.projectWeek(opp, scheduleData, { ...w, fromDate }) : null;
-  const cmp = proj && oproj ? E.compareWeek(proj, oproj) : null;
+  const sim = proj && oproj ? simCached(mine, opp, { ...w, fromDate }) : null;
+  const cmp = sim ? sim.cats : null;
   const weights = cmp ? E.needWeights(cmp) : null;
   const tonight = haveSched ? E.playingOn(mine, scheduleData, today) : [];
   const faRes = resolveList(faText, c.avail);
@@ -1377,8 +1526,8 @@ function weekView(c) {
     <table class="race"><thead><tr><th>Cat</th><th>Me</th><th>Opp</th><th>Win</th></tr></thead><tbody>
     ${cmp.map(r => `<tr class="st-${r.state}"><td>${r.label}</td><td>${fmtTot(r.key, r.mine)}</td><td>${fmtTot(r.key, r.theirs)}</td><td>${pct(r.pWin)} <span class="small muted">${r.state}</span></td></tr>`).join('')}
     </tbody></table>
-    <div class="small">Expected categories: <b>${cmp.reduce((s, r) => s + r.pWin, 0).toFixed(1)}</b> of 9. Chase: ${cmp.filter(r => r.state === 'swing' || r.state === 'behind').map(r => r.label).join(', ') || 'nothing, hold'}. Locked: ${cmp.filter(r => r.state === 'locked').map(r => r.label).join(', ') || 'none'}.</div>
-    <div class="small muted">Model: per-game rates (preseason blended with live and last-10 form) × scheduled games, OUT players excluded; win % from a normal approximation. Estimates, not guarantees.</div>
+    <div class="small">Expected categories: <b>${sim.expCats.toFixed(1)}</b> of 9 · win the week <b>${pct(sim.pWin)}</b>${sim.pTie >= 0.005 ? ` · tie ${pct(sim.pTie)}` : ''}. Chase: ${cmp.filter(r => r.state === 'swing' || r.state === 'behind').map(r => r.label).join(', ') || 'nothing, hold'}. Locked: ${cmp.filter(r => r.state === 'locked').map(r => r.label).join(', ') || 'none'}.</div>
+    <div class="small muted">Model: ${sim.sims} simulated weeks. Each starter draws his own real recent box scores, rescaled to his projected rate (preseason blended with live and last-10 form). Injuries, rest days and projection error are drawn each run; settings are fitted to weeks already played this season. Estimates, not guarantees.</div>
   </section>` : ''}
   <section class="card"><div class="label">TONIGHT (${today})</div>
     ${haveSched ? `<div class="small">Playing: ${tonight.filter(t => t.plays && !t.out).map(t => esc(t.player.name) + (t.gtd ? ' (GTD)' : '')).join(', ') || 'nobody'}</div>

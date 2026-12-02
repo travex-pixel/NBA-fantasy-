@@ -1,9 +1,10 @@
+import { existsSync } from 'node:fs';
 // Browser smoke test of the critical mobile flows against dist/index.html (file://).
 import { chromium } from 'playwright-core';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 
-const exe = process.env.CHROME || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome';
+const exe = process.env.CHROME || (existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : '/opt/pw-browsers/chromium');
 const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 const page = await ctx.newPage();

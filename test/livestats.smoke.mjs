@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 // Hosted path: the page reads stats/latest from the artifact db (mocked here) and blends it into the model.
 import { chromium } from 'playwright-core';
 import { resolve } from 'node:path';
@@ -6,7 +7,7 @@ import assert from 'node:assert/strict';
 import { normalise } from '../scripts/fetch-stats.mjs';
 const players = normalise(JSON.parse(readFileSync('test/fixtures/nba-stats-sample.json', 'utf8')));
 const doc = { source: 'fixture', season: '2026-27', fetchedAt: '2026-10-25T05:00:00Z', count: Object.keys(players).length, players, injuries: { 'Anthony Edwards': { status: 'Day-To-Day', type: 'Ankle', returnDate: '2026-10-26', comment: 'Edwards (ankle) is questionable.' } } };
-const browser = await chromium.launch({ executablePath: process.env.CHROME || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME || (existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : '/opt/pw-browsers/chromium'), args: ['--no-sandbox'] });
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const errors = []; page.on('pageerror', e => errors.push(String(e))); page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 await page.addInitScript((d) => { const db = { doc: (path) => ({ get: async () => ({ exists: path === 'stats/latest', data: () => d }) }) }; window.claude = { use: async (n) => (n === 'db' ? db : null) }; }, doc);

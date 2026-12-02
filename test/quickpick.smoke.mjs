@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 // Screenshot quick-pick workflow test. The viewer's `sample` capability cannot run outside claude.ai,
 // so this injects a mock window.claude whose sample.json returns scripted screenshot readings.
 // It exercises everything around the model call: proposals, confirmation, ambiguity, duplicates,
@@ -6,7 +7,7 @@ import { chromium } from 'playwright-core';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 
-const exe = process.env.CHROME || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome';
+const exe = process.env.CHROME || (existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : '/opt/pw-browsers/chromium');
 const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 const page = await ctx.newPage();

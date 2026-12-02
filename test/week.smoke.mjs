@@ -1,10 +1,11 @@
+import { existsSync } from 'node:fs';
 // Week tab against the REAL fetched schedule/gamelogs/stats (data/*.json), served through a mocked artifact db.
 import { chromium } from 'playwright-core';
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 const docs = { 'stats/latest': JSON.parse(readFileSync('data/live-stats.json', 'utf8')), 'stats/schedule': JSON.parse(readFileSync('data/schedule.json', 'utf8')), 'stats/gamelogs': JSON.parse(readFileSync('data/gamelogs.json', 'utf8')) };
-const browser = await chromium.launch({ executablePath: process.env.CHROME || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME || (existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : '/opt/pw-browsers/chromium'), args: ['--no-sandbox'] });
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const errors = []; page.on('pageerror', e => errors.push(String(e))); page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 await page.addInitScript((d) => { const db = { doc: (path) => ({ get: async () => ({ exists: !!d[path], data: () => d[path] }) }) }; window.claude = { use: async (n) => (n === 'db' ? db : null) }; }, docs);

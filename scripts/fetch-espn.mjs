@@ -137,12 +137,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       console.log(`wrote ${schedOut}: ${Object.keys(sched.teams).length} teams, ${Object.values(sched.teams).reduce((a, b) => a + b.length, 0)} games`);
     } catch (e) { errors.push('schedule: ' + e.message); }
     try {
-      const ids = []; for (const j of statsPages) for (const a of j.athletes || []) { const n = a?.athlete?.displayName; const row = n && players[n]; if (row && row.gp > 0 && row.min >= 12 && a.athlete.id) ids.push([n, a.athlete.id]); }
-      const logs = await mapLimit(ids, 6, async ([n, id]) => [n, normaliseGamelog(await getJson(GAMELOG_URL(id)), 10)]);
+      const ids = []; for (const j of statsPages) for (const a of j.athletes || []) { const n = a?.athlete?.displayName; const row = n && players[n]; if (row && row.gp > 0 && row.min >= (Number(args["min-minutes"]) || 12) && a.athlete.id) ids.push([n, a.athlete.id]); }
+      const logs = await mapLimit(ids, 6, async ([n, id]) => [n, normaliseGamelog(await getJson(GAMELOG_URL(id)), Number(args.keep) || 10)]);
       const good = logs.filter(x => Array.isArray(x) && x[1].length);
       const gl = { fetchedAt: new Date().toISOString(), season: `${Number(season) - 1}-${String(season).slice(2)}`, count: good.length, players: Object.fromEntries(good) };
       writeFileSync(logsOut, JSON.stringify(gl));
-      console.log(`wrote ${logsOut}: ${gl.count} players' last-10 game logs (${logs.filter(x => x && x.error).length} failed)`);
+      console.log(`wrote ${logsOut}: ${gl.count} players' last-${Number(args.keep) || 10} game logs (${logs.filter(x => x && x.error).length} failed)`);
     } catch (e) { errors.push('gamelogs: ' + e.message); }
   }
   const payload = { source: args['stats-fixture'] ? 'fixture' : 'ESPN site.web.api.espn.com byathlete (per game) + site.api.espn.com injuries', season: `${Number(season) - 1}-${String(season).slice(2)}`, fetchedAt: new Date().toISOString(), count: Object.keys(players).length, injuryCount: Object.keys(injuries).length, statsNote, errors, players, injuries };
