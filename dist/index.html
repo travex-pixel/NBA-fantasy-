@@ -496,7 +496,7 @@ function applyLiveStats(players, liveMap, opts = {}) {
     const gp = live.gp;
     const w = K / (K + gp), v = gp / (K + gp);
     const pre = p.preseason || { pts: p.pts, reb: p.reb, ast: p.ast, stl: p.stl, blk: p.blk, tpm: p.tpm, fgp: p.fgp, fga: p.fga, ftp: p.ftp, fta: p.fta, tov: p.tov, gp: p.gp };
-    if (!use) return { ...p, ...pre, live, injury, preseason: pre };
+    if (!use) return { ...p, ...pre, team: live.team ? normTeam(live.team) : p.team, live, injury, preseason: pre };
     const b = {};
     for (const k of ['pts', 'reb', 'ast', 'stl', 'blk', 'tpm', 'tov']) b[k] = typeof live[k] === 'number' ? +(pre[k] * w + live[k] * v).toFixed(2) : pre[k];
     // volume-weighted percentage blend
@@ -507,7 +507,9 @@ function applyLiveStats(players, liveMap, opts = {}) {
     b.fga = +fga.toFixed(2); b.fta = +fta.toFixed(2);
     b.fgp = fga > 0 ? +(fgm / fga).toFixed(3) : pre.fgp;
     b.ftp = fta > 0 ? +(ftm / fta).toFixed(3) : pre.ftp;
-    return { ...p, ...b, live, injury, preseason: pre };
+    // ESPN's current team wins over the preseason one, so traded players get the right schedule.
+    const team = live.team ? normTeam(live.team) : p.team;
+    return { ...p, ...b, team, live, injury, preseason: pre };
   });
   return { players: out, matched, unmatched: players.length - matched };
 }

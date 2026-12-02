@@ -96,3 +96,12 @@ test('actual week-to-date totals add to a rest-of-week projection', () => {
   assert.ok(Math.abs(tot.totals.fgp - 41 / 89) < 1e-9);
   assert.equal(tot.totals.ftp, 15 / 16);
 });
+
+test('applyLiveStats moves a traded player to his current ESPN team', async () => {
+  const { applyLiveStats } = await import('../src/engine.js');
+  const base = [{ id: 'x', name: 'Test Guy', team: 'PHI', positions: ['PG'], pts: 10, reb: 3, ast: 3, stl: 1, blk: 0, tpm: 1, fgp: 0.45, fga: 9, ftp: 0.8, fta: 2, tov: 1, gp: 70 }];
+  const moved = applyLiveStats(base, { 'Test Guy': { gp: 10, team: 'UTAH', pts: 12 } }).players[0];
+  assert.equal(moved.team, 'UTA');
+  const same = applyLiveStats(base, { 'Test Guy': { gp: 10, pts: 12 } }).players[0];
+  assert.equal(same.team, 'PHI');
+});
