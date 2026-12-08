@@ -12,7 +12,11 @@ test('ET dates and Yahoo weeks', () => {
   assert.equal(weekOf('2026-10-27').week, 2);
   assert.equal(weekOf('2026-11-01').week, 2);
   assert.equal(weekOf('2026-11-02').week, 3);
-  assert.equal(weekRange(20).start, '2027-03-01');
+  // Week 7 is a confirmed two-week matchup (NBA Cup), so later weeks shift by seven days.
+  assert.deepEqual(weekRange(7), { week: 7, start: '2026-11-30', end: '2026-12-13' });
+  assert.equal(weekOf('2026-12-08').week, 7);
+  assert.equal(weekOf('2026-12-14').week, 8);
+  assert.equal(weekRange(20).start, '2027-03-08');
   assert.deepEqual(SEASON.playoffWeeks, [20, 21, 22]);
   assert.equal(normTeam('WSH'), 'WAS'); assert.equal(normTeam('GS'), 'GSW'); assert.equal(normTeam('BOS'), 'BOS');
 });

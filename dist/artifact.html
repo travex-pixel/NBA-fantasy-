@@ -525,20 +525,23 @@ function etDateOf(isoUtc) {
   return local.toISOString().slice(0, 10);
 }
 
-/** Yahoo fantasy weeks for 2026-27. Week 1 is the short opening week; week 2 onward run Monday to Sunday.
- *  Note: Yahoo sometimes merges the All-Star week into a two-week period; this calendar does not, so
- *  numbering after mid-February is approximate until confirmed against the league page. */
-const SEASON = { week1Start: '2026-10-20', week2Start: '2026-10-26', playoffWeeks: [20, 21, 22], scoringStartsWeek: 2 };
+/** Yahoo fantasy weeks for 2026-27. Week 1 is the short opening week; week 2 onward run Monday to Sunday,
+ *  except the long weeks listed in longWeeks (two Monday-to-Sunday spans). Week 7 (30 Nov - 13 Dec, around the
+ *  NBA Cup knockouts) is confirmed long from the league's matchup screen on 8 Dec. Yahoo often also merges the
+ *  All-Star break; that is not confirmed yet, so numbering after mid-February is approximate. */
+const SEASON = { week1Start: '2026-10-20', week2Start: '2026-10-26', longWeeks: [7], playoffWeeks: [20, 21, 22], scoringStartsWeek: 2 };
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const weekLen = w => (SEASON.longWeeks.includes(w) ? 14 : 7);
 function weekRange(week) {
   if (week <= 1) return { week: 1, start: SEASON.week1Start, end: addDays(SEASON.week2Start, -1) };
-  const start = addDays(SEASON.week2Start, (week - 2) * 7);
-  return { week, start, end: addDays(start, 6) };
+  let start = SEASON.week2Start;
+  for (let w = 2; w < week; w++) start = addDays(start, weekLen(w));
+  return { week, start, end: addDays(start, weekLen(week) - 1) };
 }
 function weekOf(dateStr) {
   if (dateStr < SEASON.week2Start) return weekRange(1);
-  const days = Math.round((Date.parse(dateStr + 'T00:00:00Z') - Date.parse(SEASON.week2Start + 'T00:00:00Z')) / 86400000);
-  return weekRange(2 + Math.floor(days / 7));
+  for (let w = 2; w < 60; w++) { const r = weekRange(w); if (dateStr <= r.end) return r; }
+  return weekRange(60);
 }
 
 /** schedule = { teams: { CODE: [[dateET, oppCode, home(1|0)], ...] } } */
@@ -1054,7 +1057,7 @@ const SOURCES = [
   { title: 'Yahoo Fantasy Sports API', url: 'https://sports.yahoo.com/developer/', status: 'OAuth 2.0 with registered app (client id/secret + redirect URI) and signed API agreement required; no credentials exist in this environment, so NO live integration is implemented' },
 ];
 
-const E = { CATS, LEAGUE, SLOT_ELIGIBILITY, ROSTER_SIZE, teamOnClock, roundOf, pickInRound, picksForSlot, nextPickForSlot, followingPickForSlot, normaliseName, resolveName, parseNameList, COUNTING, mean, sd, computeValues, canFillSlot, assignRoster, openSlots, teamProfile, recommend, createState, currentOverall, isMyTurn, draftedIds, myRoster, rosterForSlot, availablePlayers, draftPlayer, undoLastPick, applyLiveStats, ESPN_TEAM_MAP, normTeam, etDateOf, SEASON, addDays, weekRange, weekOf, gamesFor, playoffGames, injuryOut, projectWeek, addActuals, normCdf, compareWeek, needWeights, streamCandidates, playingOn, recentAverages, applyRecentForm, mulberry32, SIM_KEYS, SIM_ROW, SIM_DEFAULTS, simPrep, simStarters, simPoisson, simNormal, simTeamWeek, simulateMatchup };
+const E = { CATS, LEAGUE, SLOT_ELIGIBILITY, ROSTER_SIZE, teamOnClock, roundOf, pickInRound, picksForSlot, nextPickForSlot, followingPickForSlot, normaliseName, resolveName, parseNameList, COUNTING, mean, sd, computeValues, canFillSlot, assignRoster, openSlots, teamProfile, recommend, createState, currentOverall, isMyTurn, draftedIds, myRoster, rosterForSlot, availablePlayers, draftPlayer, undoLastPick, applyLiveStats, ESPN_TEAM_MAP, normTeam, etDateOf, SEASON, addDays, weekLen, weekRange, weekOf, gamesFor, playoffGames, injuryOut, projectWeek, addActuals, normCdf, compareWeek, needWeights, streamCandidates, playingOn, recentAverages, applyRecentForm, mulberry32, SIM_KEYS, SIM_ROW, SIM_DEFAULTS, simPrep, simStarters, simPoisson, simNormal, simTeamWeek, simulateMatchup };
 // UI layer — vanilla JS, mobile-first. All logic lives in engine.js.
 
 
