@@ -43,33 +43,80 @@ If the player pool is wrong for a name, use *Players → Log a pick ... not in t
 
 ## Week tab (in-season)
 
-* **My Yahoo roster / Opponent:** paste the names from Yahoo (or type them). Unmatched or ambiguous names are
-  reported; use full names to disambiguate.
-* **Category race:** projected totals for both rosters over the remaining days of the Yahoo week (games from the
-  real NBA schedule × per-game rates, OUT players excluded), win probability per category and a state label:
-  locked / lean / swing / behind / lost. "Chase" lists the categories worth streaming for.
-* **Tonight:** who on your roster plays today (US date), who is idle, who is OUT/GTD.
-* **Streaming:** paste free-agent names; ranked by games left this week × value in the categories you are chasing.
-* **Playoff games:** games per team in weeks 20-22 (calendar is approximate until Yahoo's All-Star handling is known).
+* **My Yahoo roster / Opponent:** paste the names from Yahoo (or type them). Names resolve against the draft pool
+  plus every player ESPN lists with 3+ games and 10+ minutes, so waiver-wire players are found too (their
+  positions are ESPN's and marked `?`; check Yahoo's eligibility). Unmatched or ambiguous names are reported.
+* **Category race:** the week so far plus a simulation of the rest of the Yahoo week. Week-to-date is estimated
+  from box scores (today's rosters, lineups set every day). For the exact score, type Yahoo's numbers into the
+  *Yahoo so far* box: 18 numbers, your nine then theirs, in Yahoo's column order. Shows win chance per category
+  with a state label (locked / lean / swing / behind / lost), expected categories won and the chance to win the
+  week. "Chase" lists the categories worth streaming for.
+* **Lineup calls:** on any remaining day where more healthy players have games than the 10 starting slots, the
+  simulation tries benching each candidate and names who to sit. It flags when Yahoo's *Start Active Players*
+  would sit someone else.
+* **Tonight:** who on your roster plays today (US date), who is idle, who is OUT/GTD, and how many slots you can fill.
+* **Add / drop:** paste the free agents from your Yahoo screenshot (only those names are considered).
+  * *Quick list:* ranks free agents by the extra starts they would actually get on your roster this week
+    (days your lineup is already full or the player is out don't count) times their fit to the categories you chase.
+  * *Find best moves:* simulates every add/drop pair (best 10 adds × 4 weakest drops), first with a quick
+    screen and then properly for the leaders. It scores each pair as categories gained this week plus next
+    week against a typical team, and repeats for a second move.
+  * Set *adds left*, and tick *today's games have started* when Yahoo has locked today's players, so moves
+    count from tomorrow. One add is kept back for injuries unless a move is worth 0.3+ categories.
+* **Trade check:** who you give, who you get, and optionally their whole roster. It simulates the next two weeks
+  against a typical team for both sides (you drop your weakest if the trade adds bodies). It reports categories
+  gained per week, the change per category, and whether they lose out (expect pushback).
+* **Playoff games:** games per team in weeks 20-22 (8-28 Mar 2027; week 7 was a two-week matchup).
 * **Form:** last-10 game logs are blended into every projection (toggle).
 
-Yahoo weeks: week 1 = 20-25 Oct 2026, then Monday-Sunday. Scoring starts week 2.
+Yahoo weeks: week 1 = 20-25 Oct 2026, then Monday-Sunday; week 7 ran 30 Nov-13 Dec. Scoring starts week 2.
+
+### Command-line advisor
+
+`node scripts/advise.mjs input.json [--sims 2000]` runs the same engine with more detail. It is used to answer
+questions in chat from screenshots. The input lists `today`, `mine`, `opp` and `freeAgents`, plus optional
+`added`/`dropped` dates, benched players, Yahoo `actuals`, `addsLeft`, `positions` and a `trade`. See the header
+of the script. It prints week-to-date, odds by category, lineup calls, the best moves with alternatives, an
+optional trade verdict and the injury report.
 
 ## Win probabilities: simulation, backtest and calibration
 
-The Week tab no longer uses a normal approximation. `simulateMatchup` in `src/engine.js` plays the week 2,000 times:
+`simulateMatchup` in `src/engine.js` plays the week 2,000-3,000 times:
 
-- every scheduled game, each starter draws one of his own real recent box-score lines (so points, shots and percentages move together as they really do), rescaled to his projected rate;
-- each run also draws rest days, new injuries and "the projection itself is wrong" error; questionable players play about half of their next game;
-- the ten-starter daily cap and slot eligibility apply in every run;
+- every scheduled game, each starter draws one of his own real recent box-score lines (so points, shots and
+  percentages move together as they really do), rescaled to his projected rate;
+- **rest and minor absences come from each player's own record**: the share of his team's games he missed in short
+  runs (1-3 games), shrunk towards the league rate and raised on the second night of a back-to-back;
+- new injuries arrive as a per-game hazard, and "the projection itself is wrong" error is drawn each run.
+  Questionable players play about half of their next game, doubtful ones a quarter;
+- the ten-starter daily cap, slot eligibility, mid-week adds/drops and forced benching apply in every run;
+- both sides of a comparison (with or without a move) use the same random draws, so small differences are real
+  differences, not noise;
 - it reports per-category win chance, **expected categories won** (what the standings count) and the chance to win the week.
 
-Two scripts keep it honest, both using full-season game logs (`node scripts/fetch-espn.mjs --keep 60 --min-minutes 8 --gamelogs-out data/gamelogs-full.json`):
+The scripts that keep it honest use full-season game logs (`node scripts/fetch-espn.mjs --keep 60 --min-minutes 8 --gamelogs-out data/gamelogs-full.json`):
 
-- `node scripts/backtest.mjs` asks which blend of preseason estimate, season average and recent form best predicts a player's next three games. Result on 2 Dec 2026 (2,274 samples, 174 players): the existing blend (K=25, last 10 with k=10) scores 0.673 against a best-possible 0.672, season average alone 0.721, last-10 alone 0.725, preseason alone 0.754, last-5 alone 0.771. So the blend stays; chasing a five-game hot streak is the worst predictor tested.
-- `node scripts/calibrate.mjs` replays 7-day windows already played: projections use only games before the window, random 10-man teams are matched up, and the stated chances are compared with what happened. On 10,800 category results the old method said 97% and it happened 89% of the time, and its "90% to win the week" came in 77%. The simulation's 85% came in 85%, 65% came in 65%, 95% came in 93% (calibration gap 1.6 points against 8.4). Its settings (`SIM_DEFAULTS`: rest 4% a game, new injury 12% a week, projection error 0.28) were fitted on those same windows, so expect it to be a little less tidy on new weeks.
+- `node scripts/backtest.mjs`: which blend of preseason estimate, season average and recent form best predicts a
+  player's next games. Season average alone 0.721, last-10 alone 0.725, last-5 alone 0.771 (2 Dec); chasing a
+  hot streak is the worst predictor tested.
+- `node scripts/backtest-perstat.mjs`: per-stat weights, chosen on half the players and scored on the other half
+  (16 Dec). Each stat now trusts this season's numbers as fast as it stabilises: points and shots after about
+  8 games, steals and blocks only after about 60. Error falls from 0.672 to 0.667 (next 3 games), 0.610 to 0.602
+  (next 5) and 0.543 to 0.531 (next 10). The biggest gains are in steals (0.876 to 0.838) and blocks (0.645 to 0.603).
+- `node scripts/availability.mjs`: 373 players. Short absences are 8.8% of team games: 7.8% on normal nights and
+  14.4% on the second night of a back-to-back. A player's own early rate, shrunk towards the league rate, predicts
+  his later one better than a flat rate (error 0.0114 against 0.0126). His raw own rate alone is worse (0.0207).
+- `node scripts/calibrate.mjs [--grid]`: replays 19 seven-day windows already played (2 Nov-8 Dec, 1,520
+  matchups, 13,680 category results). Projections use only games before each window. The old normal
+  approximation scores Brier 0.1936 with a 7.9-point calibration gap. The previous simulation (flat 4% rest)
+  scores 0.1868 with a 1.8-point gap. The current settings (`SIM_DEFAULTS`: own-rate rest × 0.75, injury
+  hazard 12% a week, projection error 0.28) score 0.1864 with a 1.3-point gap. Matchup Brier is 0.2027 against
+  0.2039, with 97% of the real games simulated.
 
-Still estimates: random teams are not real fantasy rosters, the sample is six weeks, and week-wins at the extremes (15% said, 23% happened) remain slightly overconfident.
+Still estimates: random teams are not real fantasy rosters, the settings were fitted on the same windows, and
+week-wins at the extremes remain slightly overconfident. The overall accuracy gain from player-specific rest is
+small. Its value is in the decisions it changes: back-to-back nights, rest-prone stars, and streamers judged on
+the starts they would really get.
 
 ## Live NBA stats and injuries
 
@@ -78,7 +125,9 @@ the league injury report (ESPN `site.api.espn.com` injuries API), all 30 team sc
 logs for players with minutes, into `data/live-stats.json`, `data/schedule.json` and `data/gamelogs.json`. The hosted page
 reads the same payloads from its artifact database documents `stats/latest`, `stats/schedule` and `stats/gamelogs` (written with the ArtifactData tool);
 other copies read the JSON file over HTTP. The model blends live and preseason lines
-`(preseason × 25 + live × games) ÷ (25 + games)` with percentages blended on makes and attempts (toggle under
+`(preseason × K + live × games) ÷ (K + games)` with K set per stat (`BLEND` in `src/engine.js`: 8 games for points,
+rebounds, assists and shots, 10 for threes, 20 for turnovers, 40 for free throws, 60 for steals and blocks) and
+percentages blended on makes and attempts (toggle under
 *Strategy → Live NBA stats*), shows injury badges (OUT / GTD with return date) on every card, and the recommender
 penalises OUT players.
 

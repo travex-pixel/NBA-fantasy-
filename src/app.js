@@ -11,6 +11,7 @@ let state = load() || E.createState();
 let history = []; // undo stack of previous states
 let view = state.mySlot ? (state.myTeamIds?.length ? 'week' : 'draft') : 'setup';
 let weekOffset = 0; let faText = ''; let rosterText = ''; let oppText = '';
+let movesRun = { key: null, status: 'idle', result: null }; let tradeRun = { key: null, status: 'idle', result: null }; let tradeText = { partner: '', give: '', get: '' }; let startedToday = false; let yahooSoFar = { week: null, text: '' };
 let search = '';
 let timerEnd = null; let timerHandle = null;
 let pendingAmbiguous = null; // { names: [], index, candidates }
@@ -68,8 +69,10 @@ function setState(next, { undoable = true } = {}) { if (undoable) history.push(s
 
 function valued() {
   const weights = {}; for (const k of state.punts || []) weights[k] = 0;
-  let base = liveData?.players ? E.applyLiveStats(PLAYERS, liveData.players, { use: state.useLive !== false, k: 25, injuries: liveData.injuries || {} }).players : PLAYERS;
-  if (gamelogData?.players) base = E.applyRecentForm(base, gamelogData.players, { n: 10, k: 10, use: state.useForm !== false }).players;
+  // Draft pool plus every ESPN regular (so waiver-wire names resolve), blended per stat (see engine BLEND).
+  const pool = liveData?.players ? E.extendPool(PLAYERS, liveData.players) : PLAYERS;
+  let base = liveData?.players ? E.applyLiveStats(pool, liveData.players, { use: state.useLive !== false, injuries: liveData.injuries || {} }).players : PLAYERS;
+  if (gamelogData?.players) base = E.applyRecentForm(base, gamelogData.players, { n: 10, use: state.useForm !== false }).players;
   return E.computeValues(base, { gpWeight: state.gpWeight !== false, weights });
 }
 function injuryBadge(p) {
@@ -420,11 +423,58 @@ function pct(x) { return (100 * x).toFixed(0) + '%'; }
 function fmtTot(key, v) { return key === 'fgp' || key === 'ftp' ? (100 * v).toFixed(1) + '%' : v.toFixed(0); }
 
 let simMemo = { key: null, value: null };
-function simCached(mine, opp, range) {
-  const sig = t => t.map(p => `${p.id}:${p.pts}:${p.reb}:${p.fga}:${p.injury?.status || ''}`).join(',');
-  const key = [range.start, range.end, range.fromDate, sig(mine), sig(opp), scheduleData?.fetchedAt, gamelogData?.fetchedAt].join('|');
-  if (simMemo.key !== key) simMemo = { key, value: E.simulateMatchup(mine, opp, scheduleData, { ...range, gamelogs: gamelogData?.players || {}, sims: 2000 }) };
+const sigOf = t => t.map(p => `${p.id}:${p.pts}:${p.reb}:${p.fga}:${(p.valuePG ?? p.value ?? 0).toFixed(2)}:${(p.positions || []).join('/')}:${p.injury?.status || ''}:${p.activeFrom || ''}`).join(',');
+function simCached(mine, opp, range, actuals) {
+  const key = [range.start, range.end, range.fromDate, sigOf(mine), sigOf(opp), JSON.stringify(actuals || null), scheduleData?.fetchedAt, gamelogData?.fetchedAt].join('|');
+  if (simMemo.key !== key) simMemo = { key, value: E.simulateMatchup(mine, opp, scheduleData, { ...range, gamelogs: gamelogData?.players || {}, actualMine: actuals?.mine || null, actualTheirs: actuals?.opp || null, sims: 2000 }) };
   return simMemo.value;
+}
+let benchMemo = { key: null, value: [] };
+function benchCalls(mine, opp, w, today, actuals) {
+  const key = [w.start, w.end, today, sigOf(mine), sigOf(opp), JSON.stringify(actuals || null), scheduleData?.fetchedAt].join('|');
+  if (benchMemo.key === key) return benchMemo.value;
+  const out = [];
+  for (let d = today > w.start ? today : w.start; d <= w.end; d = addDaysUI(d, 1)) {
+    const r = E.benchAdvice({ mine, opp, schedule: scheduleData, gamelogs: gamelogData?.players || {}, week: w, today, date: d, actualMine: actuals?.mine || null, actualTheirs: actuals?.opp || null, sims: 500 });
+    if (r.surplus) out.push(r);
+  }
+  benchMemo = { key, value: out }; return out;
+}
+const addDaysUI = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const lastName = p => { const w = p.name.split(' '); return (w.length > 1 && /^(jr\.?|sr\.?|ii|iii|iv)$/i.test(w[w.length - 1]) ? w[w.length - 2] : w[w.length - 1]); };
+function runMoves(c, mine, opp, w, today, actuals, faIds) {
+  const fas = faIds.map(i => c.byId[i]).filter(Boolean);
+  const key = [sigOf(mine), sigOf(opp), faIds.join(','), state.addsLeft ?? 3, startedToday, today, JSON.stringify(actuals || null)].join('|');
+  movesRun = { key, status: 'working', result: null }; render();
+  setTimeout(() => {
+    try {
+      const nx = E.weekRange(w.week + 1);
+      const bench = E.benchmarkTeam(c.all, { asOf: nx.start });
+      const result = E.planMoves({ mine, opp, freeAgents: fas, schedule: scheduleData, gamelogs: gamelogData?.players || {}, week: w, today, effectiveFrom: startedToday ? addDaysUI(today, 1) : today,
+        actualMine: actuals?.mine || null, actualTheirs: actuals?.opp || null, addsLeft: state.addsLeft ?? 3, reserve: 1, future: [{ start: nx.start, end: nx.end, opp: bench, weight: 1 }],
+        screenSims: 250, sims: 1000, maxDrops: 4, maxAdds: 10 });
+      movesRun = { key, status: 'done', result };
+    } catch (e) { movesRun = { key, status: 'error', error: e.message }; }
+    render();
+  }, 30);
+}
+function runTrade(c, mine, w) {
+  const part = resolveList(tradeText.partner, c.all), give = resolveList(tradeText.give, c.all), get = resolveList(tradeText.get, c.all);
+  const bad = [...part.unmatched, ...give.unmatched, ...get.unmatched, ...part.ambiguous.map(a => a.name + '?'), ...give.ambiguous.map(a => a.name + '?'), ...get.ambiguous.map(a => a.name + '?')];
+  if (bad.length) notify('Unmatched: ' + bad.join(', '));
+  if (!give.ids.length || !get.ids.length) { notify('Add who you give and who you get.'); return; }
+  const P = ids => ids.map(i => c.byId[i]).filter(Boolean);
+  const partner = P(part.ids).length ? P(part.ids) : P(get.ids);
+  tradeRun = { status: 'working' }; render();
+  setTimeout(() => {
+    try {
+      const weeks = [E.weekRange(w.week + 1), E.weekRange(w.week + 2)];
+      const bench = E.benchmarkTeam(c.all, { asOf: weeks[0].start });
+      const r = E.evaluateTrade({ mine, theirs: partner, give: P(give.ids), get: P(get.ids), schedule: scheduleData, gamelogs: gamelogData?.players || {}, weeks, opps: [bench], sims: 800 });
+      tradeRun = { status: 'done', result: r, give: P(give.ids), get: P(get.ids), partnerKnown: part.ids.length > 0 };
+    } catch (e) { tradeRun = { status: 'error', error: e.message }; }
+    render();
+  }, 30);
 }
 function weekView(c) {
   const today = todayET();
@@ -436,13 +486,24 @@ function weekView(c) {
   const proj = haveSched ? E.projectWeek(mine, scheduleData, { ...w, fromDate }) : null;
   const projFull = haveSched ? E.projectWeek(mine, scheduleData, w) : null;
   const oproj = haveSched && opp.length ? E.projectWeek(opp, scheduleData, { ...w, fromDate }) : null;
-  const sim = proj && oproj ? simCached(mine, opp, { ...w, fromDate }) : null;
+  // Week-to-date from box scores: days before today, current rosters, lineups assumed set every day.
+  const wtd = fromDate && fromDate > w.start && gamelogData?.players && opp.length ? {
+    mine: E.actualsFromLogs(mine, gamelogData.players, w.start, addDaysUI(today, -1)), opp: E.actualsFromLogs(opp, gamelogData.players, w.start, addDaysUI(today, -1)) } : null;
+  const typed = wtd && yahooSoFar.week === w.week && yahooSoFar.text.trim() ? E.parseYahooTotals(yahooSoFar.text, { mine: wtd.mine.totals, opp: wtd.opp.totals }) : null;
+  const actuals = typed && !typed.error ? typed : wtd ? { mine: wtd.mine.totals, opp: wtd.opp.totals } : null;
+  const sim = proj && oproj ? simCached(mine, opp, { ...w, fromDate }, actuals) : null;
   const cmp = sim ? sim.cats : null;
   const weights = cmp ? E.needWeights(cmp) : null;
   const tonight = haveSched ? E.playingOn(mine, scheduleData, today) : [];
-  const faRes = resolveList(faText, c.avail);
-  const streams = haveSched && weights && faRes.ids.length ? E.streamCandidates(faRes.ids.map(i => c.byId[i]), scheduleData, { ...w, fromDate }, weights) : null;
+  const exclude = new Set([...mine, ...opp].map(p => p.id));
+  const faRes = resolveList(faText, c.all.filter(p => !exclude.has(p.id)));
+  const streams = haveSched && weights && faRes.ids.length ? E.streamCandidates(faRes.ids.map(i => c.byId[i]), scheduleData, { ...w, fromDate }, weights, mine) : null;
+  const calls = sim && fromDate ? benchCalls(mine, opp, w, today, actuals) : [];
   const scoring = w.week >= E.SEASON.scoringStartsWeek;
+  const fmtA = (k, v) => k === 'fgp' || k === 'ftp' ? (v * 100).toFixed(1) : Math.round(v);
+  const mv = movesRun.status === 'done' ? movesRun.result : null;
+  const tr = tradeRun.status === 'done' ? tradeRun.result : null;
+  const signed = x => (x >= 0 ? '+' : '') + x.toFixed(2);
   return `
   <section class="card">
     <div class="row"><button class="btn-xs" id="wkPrev">◀</button><div><b>Week ${w.week}</b> <span class="muted small">${w.start} → ${w.end}${scoring ? '' : ' · not scored'}</span></div><button class="btn-xs" id="wkNext">▶</button></div>
@@ -453,34 +514,55 @@ function weekView(c) {
     ${state.myTeamIds?.length ? '' : '<div class="small muted">Using your draft roster. Paste your current Yahoo roster to replace it.</div>'}
     <form id="rosterForm" class="taken-form"><input id="rosterInput" placeholder="Paste names: Maxey, VanVleet, D. White…" value="${esc(rosterText)}" autocomplete="off"/><button class="btn-primary" type="submit">Set roster</button></form>
     <div class="chips">${mine.map(p => `<span class="chip">${esc(p.name)} ${p.injury ? injuryBadge(p) : ''}</span>`).join('')}</div>
-    ${proj ? `<div class="small">Games ${fromDate ? 'left ' : ''}this week: <b>${proj.games}</b> (full week ${projFull.games}) · ${proj.perPlayer.map(x => `${esc(x.player.name.split(' ').slice(-1)[0])} ${x.games}${x.out ? ' OUT' : x.gtd ? ' GTD' : ''}`).join(' · ')}</div>` : ''}
+    ${proj ? `<div class="small">Games ${fromDate ? 'left ' : ''}this week: <b>${proj.games}</b> (full week ${projFull.games}) · ${proj.perPlayer.map(x => `${esc(lastName(x.player))} ${x.games}${x.out ? ' OUT' : x.gtd ? ' GTD' : ''}`).join(' · ')}</div>` : ''}
   </section>
   <section class="card">
     <div class="label">OPPONENT THIS WEEK (${opp.length})</div>
     <form id="oppForm" class="taken-form"><input id="oppInput" placeholder="Paste opponent's roster names" value="${esc(oppText)}" autocomplete="off"/><button class="btn-primary" type="submit">Set opponent</button></form>
-    ${opp.length ? `<div class="chips">${opp.map(p => `<span class="chip">${esc(p.name)}</span>`).join('')}</div>` : '<div class="small muted">Paste or screenshot the opponent roster to get the category race.</div>'}
+    ${opp.length ? `<div class="chips">${opp.map(p => `<span class="chip">${esc(p.name)} ${p.injury ? injuryBadge(p) : ''}</span>`).join('')}</div>` : '<div class="small muted">Paste or screenshot the opponent roster to get the category race.</div>'}
     ${oproj ? `<div class="small">Their games ${fromDate ? 'left' : ''}: <b>${oproj.games}</b></div>` : ''}
   </section>
-  ${cmp ? `<section class="card"><div class="label">CATEGORY RACE (projected totals, ${fromDate ? 'rest of week' : 'full week'})</div>
+  ${cmp ? `<section class="card"><div class="label">CATEGORY RACE (${wtd ? 'week so far + rest of week' : fromDate ? 'rest of week' : 'full week'})</div>
+    ${wtd ? `<div class="small muted">So far (${typed && !typed.error ? 'your Yahoo numbers' : `estimated from box scores, ${wtd.mine.games} vs ${wtd.opp.games} starts; assumes today's rosters all week`}): ${E.CATS.map(k => `${k.label} ${fmtA(k.key, actuals.mine[k.key])}-${fmtA(k.key, actuals.opp[k.key])}`).join(' · ')}</div>
+    <form id="ysfForm" class="taken-form"><input id="ysfInput" inputmode="decimal" placeholder="Yahoo so far: my 9 then their 9, e.g. .479 .778 10 130 63 42 5 5 16 .464 .766 12 152 48 23 8 4 9" value="${esc(yahooSoFar.week === w.week ? yahooSoFar.text : '')}" autocomplete="off"/><button class="btn-xs" type="submit">Use</button></form>
+    ${typed?.error ? `<div class="small flag">${esc(typed.error)}</div>` : ''}` : ''}
     <table class="race"><thead><tr><th>Cat</th><th>Me</th><th>Opp</th><th>Win</th></tr></thead><tbody>
     ${cmp.map(r => `<tr class="st-${r.state}"><td>${r.label}</td><td>${fmtTot(r.key, r.mine)}</td><td>${fmtTot(r.key, r.theirs)}</td><td>${pct(r.pWin)} <span class="small muted">${r.state}</span></td></tr>`).join('')}
     </tbody></table>
     <div class="small">Expected categories: <b>${sim.expCats.toFixed(1)}</b> of 9 · win the week <b>${pct(sim.pWin)}</b>${sim.pTie >= 0.005 ? ` · tie ${pct(sim.pTie)}` : ''}. Chase: ${cmp.filter(r => r.state === 'swing' || r.state === 'behind').map(r => r.label).join(', ') || 'nothing, hold'}. Locked: ${cmp.filter(r => r.state === 'locked').map(r => r.label).join(', ') || 'none'}.</div>
-    <div class="small muted">Model: ${sim.sims} simulated weeks. Each starter draws his own real recent box scores, rescaled to his projected rate (preseason blended with live and last-10 form). Injuries, rest days and projection error are drawn each run; settings are fitted to weeks already played this season. Estimates, not guarantees.</div>
+    <div class="small muted">Model: ${sim.sims} simulated weeks. Each starter draws his own real recent box scores, rescaled to his projected rate (preseason blended with this season and last-10 form, per stat). Rest days come from each player's own record and are heavier on back-to-backs; injuries and projection error are drawn each run. Settings are fitted to weeks already played. Estimates, not guarantees.</div>
+  </section>` : ''}
+  ${calls.length ? `<section class="card"><div class="label">LINEUP CALLS</div>
+    ${calls.map(r => `<div class="small"><b>${r.date}</b>: ${r.playing} healthy players with games for 10 slots → sit <b>${r.bench.map(id => esc(lastName(c.byId[id] || { name: id }))).join(', ')}</b>${r.default.join() !== r.bench.join() ? ` <span class="flag">(Start Active Players would sit ${r.default.map(id => esc(lastName(c.byId[id] || { name: id }))).join(', ')})</span>` : ''}</div>`).join('')}
   </section>` : ''}
   <section class="card"><div class="label">TONIGHT (${today})</div>
     ${haveSched ? `<div class="small">Playing: ${tonight.filter(t => t.plays && !t.out).map(t => esc(t.player.name) + (t.gtd ? ' (GTD)' : '')).join(', ') || 'nobody'}</div>
     <div class="small muted">Idle: ${tonight.filter(t => !t.plays).map(t => esc(t.player.name)).join(', ') || 'none'}${tonight.some(t => t.out) ? ' · OUT: ' + tonight.filter(t => t.out).map(t => esc(t.player.name)).join(', ') : ''}</div>
     <div class="small">${tonight.filter(t => t.plays && !t.out).length} of 10 starting slots can be filled by your own players tonight.</div>` : ''}
   </section>
-  <section class="card"><div class="label">STREAMING (free agents × games left × categories to chase)</div>
+  <section class="card"><div class="label">ADD / DROP</div>
     <form id="faForm" class="taken-form"><input id="faInput" placeholder="Paste free-agent names from Yahoo" value="${esc(faText)}" autocomplete="off"/><button class="btn-primary" type="submit">Rank</button></form>
-    ${!cmp ? '<div class="small muted">Set the opponent first so the ranking knows which categories matter this week.</div>' : ''}
-    ${streams ? streams.slice(0, 10).map(s => `<div class="prow"><div class="pinfo" data-detail="${s.player.id}"><div>${esc(s.player.name)} <span class="muted">${esc(s.player.team)} ${s.player.positions.join('/')}</span> ${injuryBadge(s.player)}</div><div class="small muted">${s.games} game${s.games === 1 ? '' : 's'} left (${s.dates.map(d => d.slice(5)).join(', ')}) · fit ${s.fit.toFixed(1)} · score ${s.score.toFixed(1)}</div></div></div>`).join('') : ''}
-    ${faRes.unmatched.length ? `<div class="small muted">Not in pool: ${faRes.unmatched.map(esc).join(', ')}</div>` : ''}${faRes.ambiguous.length ? `<div class="small flag">Ambiguous: ${faRes.ambiguous.map(a => esc(a.name) + ' (' + a.options.map(o => esc(o.name)).join(' / ') + ')').join('; ')} — use the full name</div>` : ''}
+    <label class="row small"><span>Adds left this matchup</span><input type="number" id="addsLeft" min="0" max="3" value="${state.addsLeft ?? 3}"/></label>
+    <label class="row small"><span>Today's games have started (Yahoo locks those players, so moves count from tomorrow)</span><input type="checkbox" id="startedToday" ${startedToday ? 'checked' : ''}/></label>
+    ${!cmp ? '<div class="small muted">Set the opponent first so moves are judged against this week\'s matchup.</div>' : ''}
+    ${streams ? `<div class="small muted">Quick list (games they would actually start × categories you are chasing):</div>` + streams.slice(0, 8).map(s => `<div class="prow"><div class="pinfo" data-detail="${s.player.id}"><div>${esc(s.player.name)} <span class="muted">${esc(s.player.team)} ${s.player.positions.join('/')}${s.player.positionsApprox ? '?' : ''}</span> ${injuryBadge(s.player)}</div><div class="small muted">${s.games} extra start${s.games === 1 ? '' : 's'} (plays ${s.dates.map(d => d.slice(5)).join(', ') || 'none'}) · fit ${s.fit.toFixed(1)}</div></div></div>`).join('') : ''}
+    ${cmp && faRes.ids.length ? `<button class="btn-primary" id="findMoves" ${movesRun.status === 'working' ? 'disabled' : ''}>${movesRun.status === 'working' ? 'Simulating moves…' : 'Find best moves (simulated)'}</button>` : ''}
+    ${movesRun.status === 'error' ? `<div class="small flag">Could not plan moves: ${esc(movesRun.error)}</div>` : ''}
+    ${mv ? `<div class="small" style="margin-top:6px">${mv.moves.length ? mv.moves.map((m, i) => `<div><b>${i + 1}. Add ${esc(m.add.name)}, drop ${esc(m.drop.name)}</b> (from ${m.effectiveFrom}): this week ${signed(m.dThis)} categories, win ${pct(m.before.pWin)} → ${pct(m.after.pWin)}; next week ${signed(m.dFuture)}.${m.add.positionsApprox ? ' <span class="muted">Check his Yahoo positions.</span>' : ''}</div>`).join('') : '<div><b>No move is worth an add right now.</b> Keep your adds for injuries.</div>'}
+      <div class="muted" style="margin-top:4px">Also tried: ${mv.ranked.slice(0, 5).map(x => `${esc(lastName(x.add))} for ${esc(lastName(x.drop))} ${signed(x.dThis + x.dFuture)}`).join(' · ')}</div>
+      <div class="muted">Add first, then drop. One add is kept for injuries unless a move is worth 0.3+ categories.</div></div>` : ''}
+    ${faRes.unmatched.length ? `<div class="small muted">Not found: ${faRes.unmatched.map(esc).join(', ')}</div>` : ''}${faRes.ambiguous.length ? `<div class="small flag">Ambiguous: ${faRes.ambiguous.map(a => esc(a.name) + ' (' + a.options.map(o => esc(o.name)).join(' / ') + ')').join('; ')} — use the full name</div>` : ''}
+  </section>
+  <section class="card"><div class="label">TRADE CHECK (next two weeks vs a typical team)</div>
+    <input id="trGive" placeholder="I give: e.g. Derrick White" value="${esc(tradeText.give)}" autocomplete="off"/>
+    <input id="trGet" placeholder="I get: e.g. Naz Reid, Moussa Diabate" value="${esc(tradeText.get)}" autocomplete="off"/>
+    <input id="trPartner" placeholder="Their full roster (optional, for their side)" value="${esc(tradeText.partner)}" autocomplete="off"/>
+    <button class="btn-primary" id="checkTrade" ${tradeRun.status === 'working' ? 'disabled' : ''}>${tradeRun.status === 'working' ? 'Simulating…' : 'Check trade'}</button>
+    ${tradeRun.status === 'error' ? `<div class="small flag">${esc(tradeRun.error)}</div>` : ''}
+    ${tr ? `<div class="small" style="margin-top:6px"><b>You: ${signed(tr.me.delta)} categories a week</b>${tr.me.dropped.length ? ` (then drop ${tr.me.dropped.map(p => esc(p.name)).join(', ')})` : ''}<br>${E.CATS.map(k => `${k.label} ${tr.me.cats[k.key] >= 0 ? '+' : ''}${(100 * tr.me.cats[k.key]).toFixed(0)}`).join(' · ')} <span class="muted">(points of win chance)</span>${tradeRun.partnerKnown ? `<br>Them: ${signed(tr.them.delta)} a week${tr.them.delta < -0.15 ? ' <span class="muted">(they lose out; expect pushback)</span>' : ''}` : '<br><span class="muted">Paste their roster to see their side.</span>'}</div>` : ''}
   </section>
   <section class="card"><div class="label">PLAYOFF GAMES (weeks 20-22, ${E.weekRange(20).start} → ${E.weekRange(22).end}, approximate calendar)</div>
-    ${haveSched ? `<div class="small">${mine.map(p => `${esc(p.name.split(' ').slice(-1)[0])} ${E.playoffGames(scheduleData, p.team)}`).join(' · ')}</div><div class="small muted">Team totals: ${Object.keys(scheduleData.teams).sort().map(t => `${t} ${E.playoffGames(scheduleData, t)}`).join(' · ')}</div>` : '<div class="small muted">Needs the schedule.</div>'}
+    ${haveSched ? `<div class="small">${mine.map(p => `${esc(lastName(p))} ${E.playoffGames(scheduleData, p.team)}`).join(' · ')}</div><div class="small muted">Team totals: ${Object.keys(scheduleData.teams).sort().map(t => `${t} ${E.playoffGames(scheduleData, t)}`).join(' · ')}</div>` : '<div class="small muted">Needs the schedule.</div>'}
   </section>
   <section class="card"><label class="row"><span>Blend last-10 form into projections</span><input type="checkbox" id="useForm" ${state.useForm !== false ? 'checked' : ''}/></label>
     <div class="small muted">${gamelogData ? `Game logs: ${gamelogData.count} players, fetched ${esc(gamelogData.fetchedAt)}` : 'No game logs loaded yet.'}</div></section>`;
@@ -633,7 +715,17 @@ function bind(c) {
   const wn = $('#wkNext'); if (wn) wn.onclick = () => { weekOffset++; render(); };
   const rf = $('#rosterForm'); if (rf) rf.onsubmit = e => { e.preventDefault(); rosterText = $('#rosterInput').value; const r = resolveList(rosterText, ctx().all); if (r.unmatched.length || r.ambiguous.length) notify(`Unmatched: ${[...r.unmatched, ...r.ambiguous.map(a => a.name + '?')].join(', ')}`); if (r.ids.length) setState({ ...state, myTeamIds: r.ids }, { undoable: false }); };
   const of = $('#oppForm'); if (of) of.onsubmit = e => { e.preventDefault(); oppText = $('#oppInput').value; const r = resolveList(oppText, ctx().all); if (r.unmatched.length || r.ambiguous.length) notify(`Unmatched: ${[...r.unmatched, ...r.ambiguous.map(a => a.name + '?')].join(', ')}`); setState({ ...state, oppTeamIds: r.ids }, { undoable: false }); };
-  const ff = $('#faForm'); if (ff) ff.onsubmit = e => { e.preventDefault(); faText = $('#faInput').value; render(); };
+  const ff = $('#faForm'); if (ff) ff.onsubmit = e => { e.preventDefault(); faText = $('#faInput').value; movesRun = { key: null, status: 'idle', result: null }; render(); };
+  const al = $('#addsLeft'); if (al) al.onchange = () => { const v = Math.max(0, Math.min(3, Number(al.value) || 0)); setState({ ...state, addsLeft: v }, { undoable: false }); };
+  const stc = $('#startedToday'); if (stc) stc.onchange = () => { startedToday = stc.checked; render(); };
+  const fm = $('#findMoves'); if (fm) fm.onclick = () => { const c2 = ctx(); const today = todayET(); const w = E.weekRange(E.weekOf(today).week + weekOffset); const mine = myTeam(c2), opp = oppTeam(c2);
+    const ex = new Set([...mine, ...opp].map(p => p.id)); const fa = resolveList(faText, c2.all.filter(p => !ex.has(p.id)));
+    const est = today > w.start && gamelogData?.players ? { mine: E.actualsFromLogs(mine, gamelogData.players, w.start, addDaysUI(today, -1)).totals, opp: E.actualsFromLogs(opp, gamelogData.players, w.start, addDaysUI(today, -1)).totals } : null;
+    const typed = est && yahooSoFar.week === w.week && yahooSoFar.text.trim() ? E.parseYahooTotals(yahooSoFar.text, est) : null;
+    runMoves(c2, mine, opp, w, today, typed && !typed.error ? typed : est, fa.ids); };
+  const ys = $('#ysfForm'); if (ys) ys.onsubmit = e => { e.preventDefault(); yahooSoFar = { week: E.weekOf(todayET()).week + weekOffset, text: $('#ysfInput').value }; movesRun = { key: null, status: 'idle', result: null }; render(); };
+  for (const [id, k] of [['#trGive', 'give'], ['#trGet', 'get'], ['#trPartner', 'partner']]) { const el = $(id); if (el) el.onchange = () => { tradeText[k] = el.value; }; }
+  const ct = $('#checkTrade'); if (ct) ct.onclick = () => { for (const [id, k] of [['#trGive', 'give'], ['#trGet', 'get'], ['#trPartner', 'partner']]) { const el = $(id); if (el) tradeText[k] = el.value; } const c2 = ctx(); const today = todayET(); runTrade(c2, myTeam(c2), E.weekRange(E.weekOf(today).week + weekOffset)); };
   const uf = $('#useForm'); if (uf) uf.onchange = () => setState({ ...state, useForm: uf.checked }, { undoable: false });
   const ul = $('#useLive'); if (ul) ul.onchange = () => setState({ ...state, useLive: ul.checked }, { undoable: false });
   const gp = $('#gpw'); if (gp) gp.onchange = () => setState({ ...state, gpWeight: gp.checked }, { undoable: false });

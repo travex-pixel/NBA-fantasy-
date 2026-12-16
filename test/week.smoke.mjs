@@ -24,12 +24,25 @@ await page.waitForSelector('table.race');
 txt = await page.textContent('.main');
 assert.ok(/CATEGORY RACE/.test(txt) && (txt.match(/locked|lean|swing|behind|lost/g) || []).length >= 9, 'nine category rows with states');
 assert.ok(/Expected categories: \d\.\d of 9/.test(txt));
+if (await page.$('#ysfInput')) { // mid-week only: typed Yahoo totals replace the box-score estimate
+  await page.fill('#ysfInput', '.479 .778 10 130 63 42 5 5 16 .464 .766 12 152 48 23 8 4 9'); await page.click('#ysfForm button');
+  await page.waitForFunction(() => /your Yahoo numbers\): FG% 47\.9-46\.4 .* PTS 130-152/.test(document.querySelector('.main').textContent));
+}
 assert.ok(/TONIGHT \(\d{4}-\d{2}-\d{2}\)/.test(txt) && /Playing:/.test(txt));
 await page.fill('#faInput', 'Ty Jerome, Collin Gillespie, Christian Braun, Herb Jones');
 await page.click('#faForm button');
-await page.waitForFunction(() => /STREAMING/.test(document.querySelector('.main').textContent) && document.querySelectorAll('.prow').length >= 3);
+await page.waitForFunction(() => /ADD \/ DROP/.test(document.querySelector('.main').textContent) && document.querySelectorAll('.prow').length >= 3);
 txt = await page.textContent('.main');
-assert.ok(/games? left/.test(txt), 'streaming shows games left');
+assert.ok(/extra starts?/.test(txt), 'streaming shows marginal starts');
+// simulated add/drop planner
+await page.click('#findMoves');
+await page.waitForFunction(() => /No move is worth an add|1\. Add /.test(document.querySelector('.main').textContent), null, { timeout: 120000 });
+txt = await page.textContent('.main');
+assert.ok(/Also tried: .+ for .+ [+-]\d\.\d\d/.test(txt), 'planner lists alternatives');
+// trade check
+await page.fill('#trGive', 'Derrick White'); await page.fill('#trGet', 'Naz Reid');
+await page.click('#checkTrade');
+await page.waitForFunction(() => /You: [+-]\d\.\d\d categories a week/.test(document.querySelector('.main').textContent), null, { timeout: 120000 });
 assert.ok(/PLAYOFF GAMES/.test(txt) && /Maxey \d/.test(txt), 'playoff game counts');
 await page.click('#wkNext'); await page.waitForFunction(() => /Week \d+/.test(document.querySelector('.main').textContent));
 // persistence of rosters across reload

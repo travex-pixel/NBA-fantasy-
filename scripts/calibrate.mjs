@@ -5,7 +5,7 @@
 // Usage: node scripts/calibrate.mjs [--matchups 120] [--sims 300] [--grid]
 import { readFileSync } from 'node:fs';
 import { PLAYERS } from '../src/data.js';
-import { normaliseName, computeValues, simulateMatchup, projectWeek, compareWeek, gamesFor, mulberry32, CATS, SIM_DEFAULTS } from '../src/engine.js';
+import { normaliseName, normTeam, computeValues, simulateMatchup, projectWeek, compareWeek, gamesFor, mulberry32, CATS, SIM_DEFAULTS } from '../src/engine.js';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => a.startsWith('--') ? [a.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : true] : null).filter(Boolean));
 const logs = JSON.parse(readFileSync(args.logs || 'data/gamelogs-full.json', 'utf8')).players;
@@ -23,6 +23,9 @@ function projectAsOf(name, start) {
   const all = logs[name].filter(r => r[1] > 0); const hist = all.filter(r => r[0] < start); // newest first
   if (hist.length < 4 || hist[0][0] < addDays(start, -6) || mean(hist, 1) < 18) return null;
   const team = live[name]?.team; if (!team) return null;
+  // Traded players: their current team's schedule is wrong for windows before (or soon after) the trade.
+  const teamDates = new Set((schedule.teams[normTeam(team)] || []).map(g => g[0]));
+  if (all.some(r => !teamDates.has(r[0]) && r[0] >= addDays(start, -30))) return null;
   const P = prior.get(normaliseName(name)); const t = hist.length, K = P ? 25 : 0; const rec = hist.slice(0, 10); const w = rec.length / (rec.length + 10);
   const pr = P ? { pts: P.pts, reb: P.reb, ast: P.ast, stl: P.stl, blk: P.blk, tpm: P.tpm, tov: P.tov, fgm: P.fgp * P.fga, fga: P.fga, ftm: P.ftp * P.fta, fta: P.fta } : null;
   const v = {}; for (const k of KEYS) { const S = mean(hist, I[k]); const base = pr ? (pr[k] * K + S * t) / (K + t) : S; v[k] = base * (1 - w) + mean(rec, I[k]) * w; }
@@ -51,25 +54,26 @@ for (const start of windows) {
     const ta = actualTotals(A, start, end), tb = actualTotals(B, start, end);
     const outcome = {}; let w = 0, l = 0;
     for (const c of CATS) { const x = ta[c.key], y = tb[c.key]; outcome[c.key] = x === y ? 0.5 : ((x > y) === c.higherIsBetter ? 1 : 0); if (outcome[c.key] === 1) w++; else if (outcome[c.key] === 0) l++; }
-    tests.push({ A, B, start, end, gamelogs, outcome, cats: w + (9 - w - l) / 2, win: w > l ? 1 : w === l ? 0.5 : 0 });
+    const gamesA = A.reduce((s, p) => s + p._all.filter(r => r[0] >= start && r[0] <= end).length, 0);
+    tests.push({ A, B, start, end, gamelogs, outcome, gamesA, cats: w + (9 - w - l) / 2, win: w > l ? 1 : w === l ? 0.5 : 0 });
   }
 }
 console.log(`${windows.length} windows (${windows[0]} .. ${windows.at(-1)}), ${tests.length} matchups, ${tests.length * 9} category results`);
 console.log(`availability of recently-active players: played ${(100 * played / sched).toFixed(1)}% of scheduled games; ${(100 * clean / weeks).toFixed(1)}% of player-weeks had no missed game`);
 
 function evaluate(label, predict) {
-  let brier = 0, n = 0, mb = 0, expErr = 0; const bins = Array.from({ length: 10 }, () => ({ p: 0, y: 0, n: 0 })); const mbins = Array.from({ length: 5 }, () => ({ p: 0, y: 0, n: 0 }));
+  let brier = 0, n = 0, mb = 0, expErr = 0, gPred = 0, gAct = 0; const bins = Array.from({ length: 10 }, () => ({ p: 0, y: 0, n: 0 })); const mbins = Array.from({ length: 5 }, () => ({ p: 0, y: 0, n: 0 }));
   for (const t of tests) {
     const r = predict(t);
     for (const c of r.cats) { const y = t.outcome[c.key]; brier += (c.pWin - y) ** 2; n++; const b = bins[Math.min(9, Math.floor(c.pWin * 10))]; b.p += c.pWin; b.y += y; b.n++; }
-    mb += (r.pWin - t.win) ** 2; const b = mbins[Math.min(4, Math.floor(r.pWin * 5))]; b.p += r.pWin; b.y += t.win; b.n++;
-    expErr += Math.abs(r.expCats - t.cats);
+    const pw = r.pWin + (r.pTie || 0) / 2; mb += (pw - t.win) ** 2; const b = mbins[Math.min(4, Math.floor(pw * 5))]; b.p += pw; b.y += t.win; b.n++; // ties count half on both sides
+    expErr += Math.abs(r.expCats - t.cats); if (r.gamesMine != null) { gPred += r.gamesMine; gAct += t.gamesA; }
   }
   const ece = bins.reduce((s, b) => s + (b.n ? Math.abs(b.p - b.y) : 0), 0) / n;
-  return { label, brier: brier / n, ece, matchBrier: mb / tests.length, expErr: expErr / tests.length, bins, mbins };
+  return { label, brier: brier / n, ece, matchBrier: mb / tests.length, expErr: expErr / tests.length, games: gAct ? gPred / gAct : null, bins, mbins };
 }
 const show = r => {
-  console.log(`\n${r.label}\n  category Brier ${r.brier.toFixed(4)} (0.25 = coin flip, lower is better) | calibration gap ${(100 * r.ece).toFixed(1)} pts | matchup Brier ${r.matchBrier.toFixed(4)} | avg error in categories won ${r.expErr.toFixed(2)}`);
+  console.log(`\n${r.label}\n  category Brier ${r.brier.toFixed(4)} (0.25 = coin flip, lower is better) | calibration gap ${(100 * r.ece).toFixed(1)} pts | matchup Brier ${r.matchBrier.toFixed(4)} | avg error in categories won ${r.expErr.toFixed(2)}${r.games ? ` | simulated/actual games ${r.games.toFixed(3)}` : ''}`);
   console.log('  said -> happened (categories): ' + r.bins.filter(b => b.n > 30).map(b => `${Math.round(100 * b.p / b.n)}%->${Math.round(100 * b.y / b.n)}% (${b.n})`).join('  '));
   console.log('  said -> happened (week wins):  ' + r.mbins.filter(b => b.n > 20).map(b => `${Math.round(100 * b.p / b.n)}%->${Math.round(100 * b.y / b.n)}% (${b.n})`).join('  '));
 };
@@ -82,5 +86,7 @@ const oldMethod = t => {
 const sim = o => t => simulateMatchup(t.A, t.B, schedule, { start: t.start, end: t.end, gamelogs: t.gamelogs, slots, sims: SIMS, ...o });
 show(evaluate('OLD method (normal approximation, no injury or projection uncertainty)', oldMethod));
 if (args.grid) {
-  for (const rateSd of [0.12, 0.2, 0.28, 0.36]) for (const pInj of [0.12, 0.18]) { const r = evaluate(`sim rateSd=${rateSd} pInj=${pInj}`, sim({ rateSd, pInj })); console.log(`rateSd=${rateSd} pInj=${pInj}: Brier ${r.brier.toFixed(4)} gap ${(100 * r.ece).toFixed(1)} matchBrier ${r.matchBrier.toFixed(4)} expErr ${r.expErr.toFixed(2)}`); }
-} else show(evaluate(`NEW simulation (defaults: rateSd=${SIM_DEFAULTS.rateSd}, pInj=${SIM_DEFAULTS.pInj}, pRest=${SIM_DEFAULTS.pRest})`, sim({})));
+  const line = (lab, r) => console.log(`${lab}: Brier ${r.brier.toFixed(4)} gap ${(100 * r.ece).toFixed(1)} matchBrier ${r.matchBrier.toFixed(4)} expErr ${r.expErr.toFixed(3)} games ${r.games.toFixed(3)}`);
+  line('flat pRest=0.04 pInj=0.12 (previous default)', evaluate('flat', sim({ pRest: 0.04, pInj: 0.12 })));
+  for (const restScale of [0.5, 0.75, 1]) for (const pInj of [0.06, 0.12, 0.18]) line(`own-rate restScale=${restScale} pInj=${pInj}`, evaluate('g', sim({ restScale, pInj })));
+} else show(evaluate(`NEW simulation (defaults: rateSd=${SIM_DEFAULTS.rateSd}, pInj=${SIM_DEFAULTS.pInj}, restScale=${SIM_DEFAULTS.restScale}, per-player rest with back-to-backs)`, sim({})));
