@@ -129,7 +129,8 @@ if (fa.length) {
   const perWeek = x => x / totalW; // weighted average gain per later week
   line(`\nMOVES (${input.addsLeft ?? 3} adds left, keeping ${input.reserve ?? 1} for injuries unless a move is worth 0.3+ categories; new players count from ${plan.effectiveFrom})`);
   if (!plan.moves.length) line('  none worth an add right now');
-  plan.moves.forEach((m, i) => line(`  ${i + 1}. ADD ${m.add.name} (${m.add.team}, ${m.addGames} games left) / DROP ${m.drop.name} (${m.dropGames} left): this week ${m.dThis >= 0 ? '+' : ''}${m.dThis.toFixed(2)} cats, win ${pct(m.before.pWin)} -> ${pct(m.after.pWin)}; later weeks ${perWeek(m.dFuture) >= 0 ? '+' : ''}${perWeek(m.dFuture).toFixed(2)} cats/week${m.add.positionsApprox ? ' [positions approximate]' : ''}`));
+  plan.moves.forEach((m, i) => line(`  ${i + 1}. ADD ${m.add.name} (${m.add.team}, ${m.addGames} games left) / DROP ${m.drop.name} (${m.dropGames} left): this week ${m.dThis >= 0 ? '+' : ''}${m.dThis.toFixed(2)} cats, win ${pct(m.before.pWin)} -> ${pct(m.after.pWin)}; later weeks ${perWeek(m.dFuture) >= 0 ? '+' : ''}${perWeek(m.dFuture).toFixed(2)} cats/week${m.add.positionsApprox ? ' [positions approximate]' : ''}`
+    + (m.after.cats ? `\n     win chance by category after the move (change): ${m.after.cats.map(c => { const b = base.cats.find(x => x.key === c.key); const dlt = Math.round(100 * (c.pWin - (b ? b.pWin : c.pWin))); return `${c.label} ${pct(c.pWin)} (${dlt >= 0 ? '+' : ''}${dlt})`; }).join(', ')}` : '')));
   line('  best alternatives considered (this week | later weeks per week):');
   for (const x of plan.ranked.slice(0, 8)) line(`    ${x.add.name} for ${x.drop.name}: ${x.dThis >= 0 ? '+' : ''}${x.dThis.toFixed(2)} | ${perWeek(x.dFuture) >= 0 ? '+' : ''}${perWeek(x.dFuture).toFixed(2)}${x.refined ? '' : ' (quick estimate)'}`);
 }
