@@ -120,3 +120,16 @@ test('parseYahooTotals: 18 numbers become sim-ready totals using estimated attem
   assert.ok(Math.abs(r.opp.fgp - 0.464) < 1e-9 && Math.abs(r.opp.fgm - 41.76) < 1e-9);
   assert.match(parseYahooTotals('1 2 3', est).error, /found 3/);
 });
+
+test('injury tags fade: a one-game "Out" does not cost games two weeks later', () => {
+  const mk = (id, team) => ({ id, name: id, team, positions: ['PG', 'SG', 'SF', 'PF', 'C'], pts: 20, reb: 5, ast: 5, stl: 1, blk: 1, tpm: 2, fgm: 7, fga: 15, ftm: 4, fta: 5, tov: 2, value: 1 });
+  const sched = { teams: { AAA: [], BBB: [] } };
+  for (let i = 0; i < 28; i += 2) { sched.teams.AAA.push([addDays('2026-12-14', i), 'BBB', 1]); sched.teams.BBB.push([addDays('2026-12-14', i), 'AAA', 0]); }
+  const hurt = { ...mk('hurt', 'AAA'), injury: { status: 'Out', returnDate: '2026-12-16' } }, fit = mk('fit', 'AAA'), opp = [mk('o', 'BBB')];
+  const later = { start: '2026-12-28', end: '2027-01-03', sims: 800, pRest: 0, pInj: 0, rateSd: 0, asOf: '2026-12-15' };
+  const a = simulateMatchup([hurt], opp, sched, later), b = simulateMatchup([fit], opp, sched, later);
+  const pts = r => r.cats.find(c => c.key === 'pts').mine;
+  assert.ok(pts(a) > 0.88 * pts(b), `two weeks on he plays nearly everything: ${pts(a).toFixed(1)} vs ${pts(b).toFixed(1)}`);
+  const soon = { start: '2026-12-14', end: '2026-12-20', fromDate: '2026-12-15', sims: 800, pRest: 0, pInj: 0, rateSd: 0 };
+  assert.ok(pts(simulateMatchup([hurt], opp, sched, soon)) < 0.75 * pts(simulateMatchup([fit], opp, sched, soon)), 'this week he still misses time');
+});

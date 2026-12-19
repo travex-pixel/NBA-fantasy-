@@ -669,6 +669,7 @@ function simPrep(players, schedule, days, gamelogs, slots, today, o) {
     const doubt = /doubt/.test(st);
     const outish = /out/.test(st) && !/day/.test(st);
     const rd = p.injury?.returnDate || null;
+    const asOf = o.asOf || today;
     const own = typeof o.pRest === 'number' ? null : shortMissRate(rowsAll, schedule, p.team, today);
     const rate = own ? own.rate : AVAIL.base;
     const teamSet = new Set((schedule?.teams?.[normTeam(p.team)] || []).map(g => g[0]));
@@ -679,9 +680,12 @@ function simPrep(players, schedule, days, gamelogs, slots, today, o) {
       if (p.activeFrom && d < p.activeFrom) return;
       if (p.activeUntil && d > p.activeUntil) return;
       let sp = 1;
-      if (outish) sp = !rd || rd > d ? 0 : null; // null => filled with pReturn
-      else if (doubt) sp = d <= addDays(today, 1) ? -3 : -1; // doubtful: unlikely soon, a coin flip later
-      else if (gtd) sp = d <= addDays(today, 1) ? -1 : -2; // -1 soon, -2 later
+      // Injury news goes stale: a tag read on `asOf` says a lot about the next game or two and little about a
+      // game more than a week later (or more than a week after the estimated return).
+      const since = dayNum(d) - dayNum(asOf);
+      if (outish) { const back = rd ? dayNum(d) - dayNum(rd) : -1; sp = !rd || back < 0 ? 0 : back <= 2 ? null : back <= 7 ? -2 : 0.92; } // null => pReturn
+      else if (doubt) sp = since <= 1 ? -3 : since <= 7 ? -1 : 0.9; // doubtful: unlikely soon, a coin flip later
+      else if (gtd) sp = since <= 1 ? -1 : since <= 7 ? -2 : 0.95; // -1 soon, -2 later
       const b2b = teamSet.has(addDays(d, -1));
       const pm = typeof o.pRest === 'number' ? o.pRest : Math.min(0.6, rate * (b2b ? AVAIL.b2bMult : AVAIL.normMult) * o.restScale);
       dayIdx.push(i); statusP.push(sp); missP.push(pm); dayKey.push(dayNum(d));
@@ -909,7 +913,7 @@ export function planMoves(o) {
   const eff = o.effectiveFrom && o.effectiveFrom > fromDate ? o.effectiveFrom : fromDate;
   const protect = new Set(o.protect || []);
   const thisWeek = (roster, n) => simulateMatchup(roster, opp, schedule, { start: week.start, end: week.end, fromDate, gamelogs, actualMine, actualTheirs, sims: n, seed });
-  const futureScore = (roster, n) => future.reduce((s, f, i) => s + (f.weight ?? Math.pow(decay, i)) * simulateMatchup(roster.map(stripWindow), f.opp, schedule, { start: f.start, end: f.end, gamelogs, sims: n, seed: seed + 101 * (i + 1) }).expCats, 0);
+  const futureScore = (roster, n) => future.reduce((s, f, i) => s + (f.weight ?? Math.pow(decay, i)) * simulateMatchup(roster.map(stripWindow), f.opp, schedule, { start: f.start, end: f.end, gamelogs, sims: n, seed: seed + 101 * (i + 1), asOf: today }).expCats, 0);
   const gamesFrom = (p, d) => gamesFor(schedule, p.team, d, week.end).filter(g => !injuryOut(p, g.date)).length;
 
   let rosterThis = [...mine];          // this week's list: dropped players stay with activeUntil
@@ -991,7 +995,7 @@ export function evaluateTrade(o) {
   const score = (before, after) => {
     let delta = 0; const cats = Object.fromEntries(CATS.map(c => [c.key, 0])); const perWeek = [];
     for (const w of weeks) { let dw = 0; for (const opp of opps) {
-      const a = simulateMatchup(before, opp, schedule, { start: w.start, end: w.end, gamelogs, sims, seed }), b = simulateMatchup(after, opp, schedule, { start: w.start, end: w.end, gamelogs, sims, seed });
+      const a = simulateMatchup(before, opp, schedule, { start: w.start, end: w.end, gamelogs, sims, seed, asOf: o.today || null }), b = simulateMatchup(after, opp, schedule, { start: w.start, end: w.end, gamelogs, sims, seed, asOf: o.today || null });
       dw += (b.expCats - a.expCats) / opps.length; b.cats.forEach((c, i) => { cats[c.key] += (c.pWin - a.cats[i].pWin) / (opps.length * weeks.length); });
     } perWeek.push(dw); delta += dw / weeks.length; }
     return { delta, perWeek, cats };

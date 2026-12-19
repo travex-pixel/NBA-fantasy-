@@ -140,7 +140,7 @@ if (input.trade) {
   const partner = resolve(input.trade.partner, 'trade partner'), give = resolve(input.trade.give, 'give'), get = resolve(input.trade.get, 'get');
   const weeks = [1, 2, 3].map(i => E.weekRange(week.week + i));
   const bench = E.benchmarkTeam(valued, { asOf: weeks[0].start });
-  const r = E.evaluateTrade({ mine, theirs: partner, give, get, schedule, gamelogs: logs10.players, weeks, opps: [bench, ...(input.futureOpps || []).map((n, i) => resolve(n, `future opponent ${i + 1}`))], sims: SIMS });
+  const r = E.evaluateTrade({ mine, theirs: partner, give, get, schedule, gamelogs: logs10.players, weeks, opps: [bench, ...(input.futureOpps || []).map((n, i) => resolve(n, `future opponent ${i + 1}`))], sims: SIMS, today });
   line(`\nTRADE: give ${give.map(p => p.name).join(' + ')} for ${get.map(p => p.name).join(' + ')} (next 3 weeks, vs a typical team${input.futureOpps ? ' and your listed opponents' : ''})`);
   line(`  you:  ${r.me.delta >= 0 ? '+' : ''}${r.me.delta.toFixed(2)} cats/week${r.me.dropped.length ? `, then drop ${r.me.dropped.map(p => p.name).join(', ')}` : ''}`);
   line('        ' + E.CATS.map(c => `${c.label} ${r.me.cats[c.key] >= 0 ? '+' : ''}${(100 * r.me.cats[c.key]).toFixed(0)}`).join('  ') + '  (points of win chance)');

@@ -470,7 +470,7 @@ function runTrade(c, mine, w) {
     try {
       const weeks = [E.weekRange(w.week + 1), E.weekRange(w.week + 2)];
       const bench = E.benchmarkTeam(c.all, { asOf: weeks[0].start });
-      const r = E.evaluateTrade({ mine, theirs: partner, give: P(give.ids), get: P(get.ids), schedule: scheduleData, gamelogs: gamelogData?.players || {}, weeks, opps: [bench], sims: 800 });
+      const r = E.evaluateTrade({ mine, theirs: partner, give: P(give.ids), get: P(get.ids), schedule: scheduleData, gamelogs: gamelogData?.players || {}, weeks, opps: [bench], sims: 800, today: todayET() });
       tradeRun = { status: 'done', result: r, give: P(give.ids), get: P(get.ids), partnerKnown: part.ids.length > 0 };
     } catch (e) { tradeRun = { status: 'error', error: e.message }; }
     render();
