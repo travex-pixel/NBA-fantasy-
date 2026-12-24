@@ -79,6 +79,9 @@ questions in chat from screenshots. The input lists `today`, `mine`, `opp` and `
 of the script. It prints week-to-date, odds by category, lineup calls, the best moves with alternatives, an
 optional trade verdict and the injury report.
 
+### Pre-tip lineup check
+`node scripts/pretip.mjs "Tyrese Maxey" "Anthony Davis" ...` reads ESPN's scoreboard and injury report live and, for one US game day (`--date YYYY-MM-DD`, default today in US Eastern time), lists each rostered player's tip time in your time zone (`--tz`, default Australia/Sydney), whether the game has started, any injury tag, and whether it is the second night of a back-to-back. It says who to bench, who to check again before tip, and how many players must sit or how many slots are empty. It only knows what ESPN has posted when it runs, so a scratch announced later is not covered; the report prints the time it was taken.
+
 ## Win probabilities: simulation, backtest and calibration
 
 `simulateMatchup` in `src/engine.js` plays the week 2,000-3,000 times:
